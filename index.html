@@ -1,0 +1,948 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>CEDIS Logística - Última Milla</title>
+    
+    <!-- Tailwind CSS (Estilos) -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- FontAwesome (Iconos) -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    
+    <!-- Chart.js (Gráficas) -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        brand: {
+                            dark: '#1e293b', // Slate 800
+                            green: '#16a34a', // Green 600
+                            orange: '#ea580c', // Orange 600
+                            blue: '#2563eb', // Blue 600
+                            danger: '#dc2626' // Red 600
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+
+    <style>
+        /* Estilos base para evitar zoom indeseado en dispositivos RF y mejorar usabilidad táctil */
+        body {
+            touch-action: pan-y;
+            -webkit-tap-highlight-color: transparent;
+            background-color: #f1f5f9; /* Slate 50 */
+        }
+        input, select {
+            font-size: 16px !important; /* Previene zoom en iOS/Android al enfocar */
+        }
+        .btn-rf {
+            transition: transform 0.1s;
+        }
+        .btn-rf:active {
+            transform: scale(0.95);
+        }
+        
+        /* Ocultar barra de scroll para un look más "App" */
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-track { background: #f1f5f9; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
+    </style>
+</head>
+<body class="text-slate-800 font-sans h-screen flex flex-col">
+
+    <!-- ==========================================
+         INSTRUCCIONES PARA GOOGLE SHEETS & APPS SCRIPT
+         ==========================================
+         1. Abre tu hoja de cálculo (ID: 10GQY2nRiKDhIiaHKBNC7JdXMGinBzO2kDZgSWuPoJNs).
+         2. Nombra las columnas de la A a la J en la fila 1: 
+            ID, Tipo, Empleado, Carrito, Bultos, Paquetera, Chofer, Patente, Fecha, Hora
+         3. Ve a Extensiones > Apps Script.
+         4. Borra el código existente y pega lo siguiente:
+
+         function doPost(e) {
+             try {
+                 var sheet = SpreadsheetApp.openById("10GQY2nRiKDhIiaHKBNC7JdXMGinBzO2kDZgSWuPoJNs").getActiveSheet();
+                 var data = JSON.parse(e.postData.contents);
+                 sheet.appendRow([
+                     data.id, data.type, data.empId, data.cartId, 
+                     data.packages, data.company, data.driver, 
+                     data.plate, data.date, data.time
+                 ]);
+                 return ContentService.createTextOutput(JSON.stringify({"status": "success"}))
+                     .setMimeType(ContentService.MimeType.JSON);
+             } catch(error) {
+                 return ContentService.createTextOutput(JSON.stringify({"status": "error", "message": error.message}))
+                     .setMimeType(ContentService.MimeType.JSON);
+             }
+         }
+
+         function doGet(e) {
+             try {
+                 var sheet = SpreadsheetApp.openById("10GQY2nRiKDhIiaHKBNC7JdXMGinBzO2kDZgSWuPoJNs").getActiveSheet();
+                 var data = sheet.getDataRange().getDisplayValues();
+                 var result = [];
+                 for (var i = 1; i < data.length; i++) {
+                     var row = data[i];
+                     if(row[0] === "") continue;
+                     var timestamp = Date.now();
+                     var dateParts = row[8].split('/');
+                     var timeParts = row[9].split(':');
+                     if(dateParts.length === 3 && timeParts.length >= 2) {
+                         timestamp = new Date(dateParts[2], dateParts[1] - 1, dateParts[0], timeParts[0], timeParts[1], 0).getTime();
+                     }
+                     result.push({
+                         id: row[0], type: row[1], empId: row[2], cartId: row[3], packages: parseInt(row[4]) || 0,
+                         company: row[5], driver: row[6], plate: row[7], date: row[8], time: row[9],
+                         timestamp: timestamp, syncStatus: 'synced'
+                     });
+                 }
+                 return ContentService.createTextOutput(JSON.stringify(result)).setMimeType(ContentService.MimeType.JSON);
+             } catch(error) {
+                 return ContentService.createTextOutput(JSON.stringify({"status": "error", "message": error.message})).setMimeType(ContentService.MimeType.JSON);
+             }
+         }
+
+         5. Clic en "Implementar" > "Nueva implementación" (O Administrar si ya tenías una).
+         6. Selecciona "Aplicación web". Ejecutar como "Tú" y Acceso "Cualquier persona".
+         7. Autoriza los permisos (Google te lanzará una alerta de seguridad, da clic en "Avanzado" y luego en "Ir a [Nombre del script]").
+         8. Copia la "URL de la aplicación web" generada y pégala en la constante GOOGLE_APPS_SCRIPT_URL.
+    =========================================== -->
+
+    <!-- HEADER FLOTANTE -->
+    <header id="app-header" class="bg-brand-dark text-white p-4 shadow-md flex justify-between items-center fixed top-0 w-full z-50 hidden">
+        <button id="btn-back" class="text-xl p-2 hidden active:text-gray-400" onclick="app.showView('menu')">
+            <i class="fa-solid fa-arrow-left"></i>
+        </button>
+        <h1 id="header-title" class="text-lg font-bold uppercase tracking-wider flex-1 text-center">CEDIS APP</h1>
+        <div class="flex items-center gap-3">
+            <span id="sync-status" class="text-sm text-gray-400" title="Estado de Sincronización">
+                <i class="fa-solid fa-cloud"></i>
+            </span>
+            <div class="text-sm bg-slate-700 px-3 py-1 rounded-full font-mono" id="user-display">
+                <i class="fa-solid fa-user-circle mr-1"></i> <span id="user-id-text"></span>
+            </div>
+            <button class="text-danger p-2 ml-1" onclick="app.logout()" title="Cerrar Sesión">
+                <i class="fa-solid fa-power-off"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- CONTENEDOR PRINCIPAL -->
+    <main class="flex-1 mt-16 overflow-y-auto w-full max-w-4xl mx-auto p-4 relative">
+        
+        <!-- VISTA: LOGIN -->
+        <section id="view-login" class="h-full flex flex-col justify-center items-center -mt-16">
+            <div class="bg-white p-8 rounded-xl shadow-lg w-full max-w-sm text-center border-t-4 border-brand-blue">
+                <div class="text-5xl text-brand-dark mb-4"><i class="fa-solid fa-warehouse"></i></div>
+                <h2 class="text-2xl font-bold mb-6 text-brand-dark">CEDIS Última Milla</h2>
+                <form id="login-form" onsubmit="app.login(event)">
+                    <div class="mb-6 text-left">
+                        <label class="block text-gray-700 font-bold mb-2">Número de Empleado</label>
+                        <input type="number" id="login-emp-id" required min="100000" max="999999" inputmode="numeric"
+                            class="w-full p-4 border-2 border-gray-300 rounded-lg text-xl text-center focus:border-brand-blue focus:ring-0 font-mono" 
+                            placeholder="Ej. 123456">
+                        <p class="text-xs text-gray-500 mt-1">Debe contener 6 dígitos numéricos.</p>
+                    </div>
+                    <button type="submit" class="btn-rf w-full bg-brand-blue text-white font-bold p-4 rounded-lg text-xl shadow-md">
+                        INGRESAR <i class="fa-solid fa-right-to-bracket ml-2"></i>
+                    </button>
+                </form>
+            </div>
+        </section>
+
+        <!-- VISTA: MENÚ PRINCIPAL -->
+        <section id="view-menu" class="hidden h-full flex flex-col justify-center gap-6 pb-12">
+            <button onclick="app.showView('delivery')" class="btn-rf flex flex-col items-center justify-center bg-brand-green text-white p-8 rounded-2xl shadow-lg h-40 border-b-4 border-green-800">
+                <i class="fa-solid fa-box-open text-5xl mb-3"></i>
+                <span class="text-2xl font-bold uppercase tracking-wide">Registrar Entrega</span>
+            </button>
+            
+            <button onclick="app.showView('return')" class="btn-rf flex flex-col items-center justify-center bg-brand-orange text-white p-8 rounded-2xl shadow-lg h-40 border-b-4 border-orange-800">
+                <i class="fa-solid fa-rotate-left text-5xl mb-3"></i>
+                <span class="text-2xl font-bold uppercase tracking-wide">Registrar Devolución</span>
+            </button>
+            
+            <button onclick="app.showView('dashboard')" class="btn-rf flex flex-col items-center justify-center bg-brand-dark text-white p-8 rounded-2xl shadow-lg h-40 border-b-4 border-slate-900">
+                <i class="fa-solid fa-chart-pie text-5xl mb-3"></i>
+                <span class="text-2xl font-bold uppercase tracking-wide">Dashboard KPIs</span>
+            </button>
+        </section>
+
+        <!-- VISTA: REGISTRO DE ENTREGA -->
+        <section id="view-delivery" class="hidden pb-10">
+            <div class="bg-white rounded-xl shadow p-4 border-t-4 border-brand-green">
+                <h2 class="text-xl font-bold text-brand-green mb-4 border-b pb-2">
+                    <i class="fa-solid fa-box-open mr-2"></i> Nueva Entrega a Paquetera
+                </h2>
+                <form id="form-delivery" onsubmit="app.submitTransaction(event, 'entrega')">
+                    
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <!-- Carrito -->
+                        <div>
+                            <label class="block text-gray-700 font-bold mb-1">Nº Carrito <span class="text-red-500">*</span></label>
+                            <input type="number" id="del-cart-id" required inputmode="numeric"
+                                class="w-full p-3 border-2 border-gray-300 rounded focus:border-brand-green text-lg font-mono">
+                        </div>
+                        
+                        <!-- Bultos -->
+                        <div>
+                            <label class="block text-gray-700 font-bold mb-1">Total Bultos/Bolsas <span class="text-red-500">*</span></label>
+                            <input type="number" id="del-packages" required min="1" inputmode="numeric"
+                                class="w-full p-3 border-2 border-gray-300 rounded focus:border-brand-green text-lg font-mono">
+                        </div>
+
+                        <!-- Paquetera -->
+                        <div class="md:col-span-2">
+                            <label class="block text-gray-700 font-bold mb-1">Paquetera <span class="text-red-500">*</span></label>
+                            <select id="del-company" required class="w-full p-3 border-2 border-gray-300 rounded focus:border-brand-green text-lg bg-white">
+                                <option value="" disabled selected>Seleccione...</option>
+                                <option value="Llego">Llego</option>
+                                <option value="Starken">Starken</option>
+                                <option value="Flex">Flex</option>
+                                <option value="Rapivoy">Rapivoy</option>
+                                <option value="Otro">Otro</option>
+                            </select>
+                        </div>
+
+                        <!-- Chofer -->
+                        <div>
+                            <label class="block text-gray-700 font-bold mb-1">Nombre Chofer <span class="text-red-500">*</span></label>
+                            <input type="text" id="del-driver" required autocomplete="off"
+                                class="w-full p-3 border-2 border-gray-300 rounded focus:border-brand-green text-lg uppercase">
+                        </div>
+
+                        <!-- Patente -->
+                        <div>
+                            <label class="block text-gray-700 font-bold mb-1">Patente / Placa <span class="text-red-500">*</span></label>
+                            <input type="text" id="del-plate" required autocomplete="off"
+                                class="w-full p-3 border-2 border-gray-300 rounded focus:border-brand-green text-lg uppercase font-mono">
+                        </div>
+                    </div>
+
+                    <button type="submit" id="btn-submit-delivery" class="btn-rf w-full bg-brand-green text-white font-bold p-4 rounded-lg text-xl shadow mt-8">
+                        <i class="fa-solid fa-check-circle mr-2"></i> GUARDAR ENTREGA
+                    </button>
+                </form>
+            </div>
+        </section>
+
+        <!-- VISTA: REGISTRO DE DEVOLUCIÓN -->
+        <section id="view-return" class="hidden pb-10">
+            <div class="bg-white rounded-xl shadow p-4 border-t-4 border-brand-orange">
+                <h2 class="text-xl font-bold text-brand-orange mb-4 border-b pb-2">
+                    <i class="fa-solid fa-rotate-left mr-2"></i> Retorno de Carrito
+                </h2>
+                <div class="mb-4 bg-orange-50 p-3 rounded border border-orange-200 flex items-center">
+                    <input type="number" id="quick-cart-search" placeholder="Buscar Nº Carrito..." inputmode="numeric" class="p-2 border rounded font-mono w-full mr-2">
+                    <button type="button" onclick="app.quickFillReturn()" class="bg-brand-orange text-white px-4 py-2 rounded font-bold">Autocompletar</button>
+                </div>
+
+                <form id="form-return" onsubmit="app.submitTransaction(event, 'devolucion')">
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <!-- Carrito -->
+                        <div>
+                            <label class="block text-gray-700 font-bold mb-1">Nº Carrito <span class="text-red-500">*</span></label>
+                            <input type="number" id="ret-cart-id" required inputmode="numeric"
+                                class="w-full p-3 border-2 border-gray-300 rounded focus:border-brand-orange text-lg font-mono">
+                        </div>
+                        
+                        <!-- Bultos Devueltos -->
+                        <div>
+                            <label class="block text-gray-700 font-bold mb-1">Bultos Devueltos <span class="text-red-500">*</span></label>
+                            <input type="number" id="ret-packages" required min="0" inputmode="numeric"
+                                class="w-full p-3 border-2 border-gray-300 rounded focus:border-brand-orange text-lg font-mono">
+                        </div>
+
+                        <!-- Paquetera -->
+                        <div class="md:col-span-2">
+                            <label class="block text-gray-700 font-bold mb-1">Paquetera <span class="text-red-500">*</span></label>
+                            <select id="ret-company" required class="w-full p-3 border-2 border-gray-300 rounded focus:border-brand-orange text-lg bg-white">
+                                <option value="" disabled selected>Seleccione...</option>
+                                <option value="Llego">Llego</option>
+                                <option value="Starken">Starken</option>
+                                <option value="Flex">Flex</option>
+                                <option value="Rapivoy">Rapivoy</option>
+                                <option value="Otro">Otro</option>
+                            </select>
+                        </div>
+
+                        <!-- Chofer -->
+                        <div>
+                            <label class="block text-gray-700 font-bold mb-1">Nombre Chofer <span class="text-red-500">*</span></label>
+                            <input type="text" id="ret-driver" required autocomplete="off"
+                                class="w-full p-3 border-2 border-gray-300 rounded focus:border-brand-orange text-lg uppercase">
+                        </div>
+
+                        <!-- Patente -->
+                        <div>
+                            <label class="block text-gray-700 font-bold mb-1">Patente / Placa <span class="text-red-500">*</span></label>
+                            <input type="text" id="ret-plate" required autocomplete="off"
+                                class="w-full p-3 border-2 border-gray-300 rounded focus:border-brand-orange text-lg uppercase font-mono">
+                        </div>
+                    </div>
+
+                    <button type="submit" id="btn-submit-return" class="btn-rf w-full bg-brand-orange text-white font-bold p-4 rounded-lg text-xl shadow mt-8">
+                        <i class="fa-solid fa-recycle mr-2"></i> REGISTRAR DEVOLUCIÓN
+                    </button>
+                </form>
+            </div>
+        </section>
+
+        <!-- VISTA: DASHBOARD KPIs -->
+        <section id="view-dashboard" class="hidden pb-10 space-y-6">
+            
+            <!-- Resumen de Tarjetas -->
+            <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
+                <div class="bg-white p-4 rounded-xl shadow border-l-4 border-brand-green">
+                    <p class="text-gray-500 text-sm font-bold">ENTREGAS (Hoy)</p>
+                    <p class="text-3xl font-bold text-brand-dark" id="kpi-deliveries">0</p>
+                </div>
+                <div class="bg-white p-4 rounded-xl shadow border-l-4 border-brand-orange">
+                    <p class="text-gray-500 text-sm font-bold">DEVOLUCIONES</p>
+                    <p class="text-3xl font-bold text-brand-dark" id="kpi-returns">0</p>
+                </div>
+                <div class="bg-white p-4 rounded-xl shadow border-l-4 border-brand-blue">
+                    <p class="text-gray-500 text-sm font-bold">CARRITOS ACTIVOS</p>
+                    <p class="text-3xl font-bold text-brand-dark" id="kpi-active">0</p>
+                </div>
+                <div class="bg-white p-4 rounded-xl shadow border-l-4 border-purple-500">
+                    <p class="text-gray-500 text-sm font-bold">PROM. BULTOS</p>
+                    <p class="text-3xl font-bold text-brand-dark" id="kpi-avg">0</p>
+                </div>
+            </div>
+
+            <!-- Gráfica -->
+            <div class="bg-white p-4 rounded-xl shadow">
+                <h3 class="font-bold text-gray-700 mb-2"><i class="fa-solid fa-chart-bar mr-2"></i>Entregas por Paquetera</h3>
+                <div class="relative h-64 w-full">
+                    <canvas id="paqueteraChart"></canvas>
+                </div>
+            </div>
+
+            <!-- Carritos en Riesgo (> 24h) -->
+            <div class="bg-white p-4 rounded-xl shadow border-t-4 border-brand-danger">
+                <div class="flex justify-between items-center mb-4">
+                    <h3 class="font-bold text-brand-danger"><i class="fa-solid fa-triangle-exclamation mr-2"></i>Alertas de Carritos (> 24h)</h3>
+                    <select id="filter-company" onchange="app.renderAlerts()" class="border p-1 rounded text-sm bg-gray-50">
+                        <option value="ALL">Todas las paqueteras</option>
+                        <option value="Llego">Llego</option>
+                        <option value="Starken">Starken</option>
+                        <option value="Flex">Flex</option>
+                        <option value="Rapivoy">Rapivoy</option>
+                    </select>
+                </div>
+                <div class="overflow-x-auto">
+                    <table class="w-full text-sm text-left">
+                        <thead class="bg-red-50 text-red-800">
+                            <tr>
+                                <th class="p-2">Carrito</th>
+                                <th class="p-2">Paquetera</th>
+                                <th class="p-2">Tiempo Activo</th>
+                            </tr>
+                        </thead>
+                        <tbody id="table-alerts">
+                            <!-- JS inyecta filas -->
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Últimas Transacciones -->
+            <div class="bg-white p-4 rounded-xl shadow">
+                <h3 class="font-bold text-gray-700 mb-4"><i class="fa-solid fa-list-ol mr-2"></i>Últimas 10 Transacciones</h3>
+                <div class="overflow-x-auto">
+                    <table class="w-full text-sm text-left border-collapse">
+                        <thead class="bg-slate-100 text-slate-700">
+                            <tr>
+                                <th class="p-2 border-b">Tipo</th>
+                                <th class="p-2 border-b">Carrito</th>
+                                <th class="p-2 border-b">Paquetera</th>
+                                <th class="p-2 border-b">Hora</th>
+                            </tr>
+                        </thead>
+                        <tbody id="table-recent">
+                            <!-- JS inyecta filas -->
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+        </section>
+
+    </main>
+
+    <!-- Notificación / Toast Flotante -->
+    <div id="toast" class="fixed bottom-4 left-1/2 transform -translate-x-1/2 bg-gray-800 text-white px-6 py-3 rounded-full shadow-lg transition-opacity duration-300 opacity-0 pointer-events-none z-50 flex items-center gap-2">
+        <i id="toast-icon" class="fa-solid fa-circle-info"></i>
+        <span id="toast-msg" class="font-bold">Mensaje</span>
+    </div>
+
+    <!-- ==========================================
+         CÓDIGO JAVASCRIPT (LÓGICA DE LA APP)
+         ========================================== -->
+    <script>
+        // CONFIGURACIÓN API DE GOOGLE SHEETS
+        // Reemplaza esta URL con la tuya generada en Apps Script
+        const GOOGLE_APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxkKeQu8bMs_kUvJ-987lFSACUKDIRUFfBkXU6-av9lEQrXV-zpJE8RRrtE9BVNxgwt/exec"; 
+
+        const app = {
+            state: {
+                currentUser: null,
+                currentView: 'login',
+                transactions: [], // Guardará el histórico local
+                chartInstance: null
+            },
+
+            // --- INICIALIZACIÓN ---
+            init() {
+                this.loadState();
+                
+                // NOTA: Eliminamos el borrado agresivo de la memoria caché de aquí. 
+                // Ahora solo se borrarán los datos locales si logramos descargar los datos 
+                // correctamente de Google Sheets en la función loadDashboardData().
+
+                // Si hay usuario logueado, ir al menú, si no, login
+                if (this.state.currentUser) {
+                    this.showView('menu');
+                    this.updateUserDisplay();
+                } else {
+                    this.showView('login');
+                }
+
+                // Intentar sincronizar datos pendientes cada 30 segundos
+                setInterval(() => this.syncPendingTransactions(), 30000);
+                
+                // Escuchar estado de conexión
+                window.addEventListener('online',  () => this.updateSyncIcon());
+                window.addEventListener('offline', () => this.updateSyncIcon());
+                this.updateSyncIcon();
+            },
+
+            // --- NAVEGACIÓN Y VISTAS ---
+            showView(viewName) {
+                // Ocultar todas las vistas
+                ['login', 'menu', 'delivery', 'return', 'dashboard'].forEach(v => {
+                    document.getElementById(`view-${v}`).classList.add('hidden');
+                });
+                
+                // Mostrar vista solicitada
+                document.getElementById(`view-${viewName}`).classList.remove('hidden');
+                this.state.currentView = viewName;
+                
+                // Manejo del Header
+                const header = document.getElementById('app-header');
+                const btnBack = document.getElementById('btn-back');
+                const title = document.getElementById('header-title');
+
+                if (viewName === 'login') {
+                    header.classList.add('hidden');
+                } else {
+                    header.classList.remove('hidden');
+                    
+                    if (viewName === 'menu') {
+                        btnBack.classList.add('hidden');
+                        title.innerText = 'MENÚ PRINCIPAL';
+                    } else {
+                        btnBack.classList.remove('hidden');
+                        if(viewName === 'delivery') title.innerText = 'ENTREGA';
+                        if(viewName === 'return') title.innerText = 'DEVOLUCIÓN';
+                        if(viewName === 'dashboard') {
+                            title.innerText = 'DASHBOARD';
+                            this.loadDashboardData(); // Cargar datos de la nube al entrar al dash
+                        }
+                    }
+                }
+                
+                // Resetear formularios al entrar
+                if(viewName === 'delivery') document.getElementById('form-delivery').reset();
+                if(viewName === 'return') {
+                    document.getElementById('form-return').reset();
+                    document.getElementById('quick-cart-search').value = '';
+                }
+            },
+
+            // --- CONTROL DE USUARIO ---
+            login(e) {
+                e.preventDefault();
+                const empId = document.getElementById('login-emp-id').value;
+                if(empId.length !== 6) {
+                    this.showToast('El ID debe tener 6 dígitos', 'error');
+                    return;
+                }
+                this.state.currentUser = empId;
+                this.saveState();
+                this.updateUserDisplay();
+                this.showView('menu');
+                this.showToast(`Bienvenido Operador ${empId}`, 'success');
+            },
+
+            logout() {
+                if(confirm('¿Seguro que deseas cerrar sesión?')) {
+                    this.state.currentUser = null;
+                    this.saveState();
+                    this.showView('login');
+                    document.getElementById('login-form').reset();
+                }
+            },
+
+            updateUserDisplay() {
+                document.getElementById('user-id-text').innerText = this.state.currentUser;
+            },
+
+            // --- OPERACIONES: ENTREGAS Y DEVOLUCIONES ---
+            async submitTransaction(e, type) {
+                e.preventDefault();
+                
+                // Bloquear botón para evitar dobles envíos
+                const btnId = type === 'entrega' ? 'btn-submit-delivery' : 'btn-submit-return';
+                const btn = document.getElementById(btnId);
+                
+                // CERRADURA DE SEGURIDAD: Prevenir doble ejecución si ya está procesando
+                if (btn.disabled) return;
+                
+                btn.disabled = true;
+                const originalHtml = btn.innerHTML;
+                btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-2"></i> PROCESANDO...';
+
+                // Recolectar datos según el tipo
+                const prefix = type === 'entrega' ? 'del' : 'ret';
+                const cartId = document.getElementById(`${prefix}-cart-id`).value;
+                const packages = document.getElementById(`${prefix}-packages`).value;
+                const company = document.getElementById(`${prefix}-company`).value;
+                const driver = document.getElementById(`${prefix}-driver`).value.toUpperCase();
+                const plate = document.getElementById(`${prefix}-plate`).value.toUpperCase();
+
+                // Validación anti-duplicidad de dedo (mismo carrito en los últimos 2 minutos)
+                const isDuplicate = this.state.transactions.some(tx => 
+                    tx.cartId === cartId && 
+                    tx.type === type &&
+                    (Date.now() - tx.timestamp) < 120000 // 2 min
+                );
+
+                if (isDuplicate) {
+                    this.showToast(`Este carrito ya fue registrado como ${type} hace unos momentos.`, 'error');
+                    btn.disabled = false;
+                    btn.innerHTML = originalHtml;
+                    return;
+                }
+
+                // Fechas automáticas
+                const now = new Date();
+                const dateStr = now.toLocaleDateString('es-MX');
+                const timeStr = now.toLocaleTimeString('es-MX', { hour12: false });
+
+                const transaction = {
+                    id: crypto.randomUUID(), // ID Único
+                    type: type,
+                    empId: this.state.currentUser,
+                    cartId: cartId,
+                    packages: parseInt(packages),
+                    company: company,
+                    driver: driver,
+                    plate: plate,
+                    date: dateStr,
+                    time: timeStr,
+                    timestamp: now.getTime(),
+                    syncStatus: 'pending' // pending o synced
+                };
+
+                // Guardar localmente primero (Offline First)
+                this.state.transactions.unshift(transaction); // Agrega al principio
+                this.saveState();
+
+                // Intentar enviar a Google Sheets
+                await this.syncSingleTransaction(transaction);
+
+                // UI Feedback
+                this.showToast(`${type.toUpperCase()} registrada con éxito.`, 'success');
+                e.target.reset(); // Limpiar form
+                
+                // Restaurar botón
+                btn.disabled = false;
+                btn.innerHTML = originalHtml;
+            },
+
+            // Auto-completado de devolución buscando la última entrega del carrito
+            quickFillReturn() {
+                const searchCart = document.getElementById('quick-cart-search').value;
+                if(!searchCart) return;
+
+                // Buscar la última transacción de este carrito que sea 'entrega'
+                const lastDelivery = this.state.transactions.find(tx => tx.cartId === searchCart && tx.type === 'entrega');
+                
+                if (lastDelivery) {
+                    document.getElementById('ret-cart-id').value = lastDelivery.cartId;
+                    document.getElementById('ret-company').value = lastDelivery.company;
+                    document.getElementById('ret-driver').value = lastDelivery.driver;
+                    document.getElementById('ret-plate').value = lastDelivery.plate;
+                    this.showToast('Datos autocompletados desde la entrega', 'success');
+                } else {
+                    this.showToast('Carrito no encontrado en entregas recientes', 'error');
+                }
+            },
+
+            // --- COMUNICACIÓN API (APPS SCRIPT) ---
+            async syncSingleTransaction(tx) {
+                if (!navigator.onLine) return false;
+                
+                // CANDADO: Si ya se está enviando o ya se envió, ignoramos para evitar duplicados en Google Sheets
+                if (tx.syncStatus === 'syncing' || tx.syncStatus === 'synced') return true;
+
+                // Marcamos como "enviando" para que el sincronizador de fondo no lo agarre al mismo tiempo
+                tx.syncStatus = 'syncing';
+                this.saveState();
+                
+                try {
+                    // Simulación para propósitos de Demo si la URL es el placeholder
+                    if(GOOGLE_APPS_SCRIPT_URL.includes("XXXXXXXXXX")) {
+                        // Simulamos latencia de red
+                        await new Promise(r => setTimeout(r, 600));
+                        tx.syncStatus = 'synced';
+                        this.saveState();
+                        this.updateSyncIcon();
+                        return true;
+                    }
+
+                    // Código Real de Fetch
+                    const response = await fetch(GOOGLE_APPS_SCRIPT_URL, {
+                        method: 'POST',
+                        mode: 'no-cors', // Fundamental para evitar problemas CORS con Apps Script simple
+                        headers: {
+                            'Content-Type': 'application/json',
+                        },
+                        redirect: 'follow', // Seguimiento de redirecciones por seguridad
+                        body: JSON.stringify(tx)
+                    });
+                    
+                    // Como usamos no-cors, la respuesta es opaca, asumimos éxito si no lanza catch
+                    tx.syncStatus = 'synced';
+                    this.saveState();
+                    this.updateSyncIcon();
+                    return true;
+
+                } catch (error) {
+                    console.error("Error al sincronizar:", error);
+                    // Si ocurre un error real de red, lo regresamos a pendiente para que se reintente luego
+                    tx.syncStatus = 'pending';
+                    this.saveState();
+                    return false; // Permanece pending
+                }
+            },
+
+            async syncPendingTransactions() {
+                if (!navigator.onLine) {
+                    this.updateSyncIcon();
+                    return;
+                }
+
+                const pendingTx = this.state.transactions.filter(tx => tx.syncStatus === 'pending');
+                if (pendingTx.length === 0) {
+                    this.updateSyncIcon();
+                    return;
+                }
+
+                // Intentar sincronizar las pendientes una por una
+                for (let tx of pendingTx) {
+                    await this.syncSingleTransaction(tx);
+                }
+            },
+
+            updateSyncIcon() {
+                const icon = document.getElementById('sync-status');
+                const pendingCount = this.state.transactions.filter(t => t.syncStatus === 'pending').length;
+                
+                if (!navigator.onLine) {
+                    icon.innerHTML = '<i class="fa-solid fa-cloud-arrow-down text-red-500"></i> Offline';
+                } else if (pendingCount > 0) {
+                    icon.innerHTML = `<i class="fa-solid fa-arrows-rotate fa-spin text-orange-400"></i> ${pendingCount} pend.`;
+                } else {
+                    icon.innerHTML = '<i class="fa-solid fa-cloud-check text-green-400"></i> Sincronizado';
+                }
+            },
+
+            // --- DASHBOARD Y LÓGICA DE NEGOCIO ---
+            async loadDashboardData() {
+                if (!navigator.onLine) {
+                    this.showToast('Modo offline. Mostrando datos locales.', 'error');
+                    this.renderDashboard();
+                    return;
+                }
+
+                try {
+                    this.showToast('Descargando datos de Google Sheets...', 'info');
+                    
+                    // Agregamos un parámetro de tiempo (?t=...) para evitar que el navegador use caché viejo
+                    const fetchUrl = GOOGLE_APPS_SCRIPT_URL + "?t=" + new Date().getTime();
+
+                    // Petición GET a tu Apps Script
+                    const response = await fetch(fetchUrl, {
+                        method: 'GET',
+                        redirect: 'follow'
+                    });
+
+                    // Leemos la respuesta como texto primero para evitar crasheos si Google manda un error en HTML
+                    const textData = await response.text();
+                    
+                    let data;
+                    try {
+                        data = JSON.parse(textData); // Intentamos convertir a JSON
+                    } catch (parseError) {
+                        console.error("Respuesta cruda de Google:", textData);
+                        
+                        // Si recibimos el texto de la versión anterior, lanzamos una alerta clara:
+                        if (textData.includes("Webhook") || textData.includes("<html")) {
+                            alert("⚠️ ALERTA DE CONFIGURACIÓN ⚠️\n\nTu aplicación web de Google Apps Script está desactualizada y no está enviando los datos al Dashboard.\n\nPara solucionarlo, ve a Google Sheets > Apps Script > Implementar > Administrar implementaciones > Edita (lápiz) > Selecciona 'NUEVA VERSIÓN' > Implementar.");
+                        }
+                        
+                        this.showToast('Error de formato desde la nube', 'error');
+                        this.renderDashboard(); // Renderiza lo que tenga en caché local
+                        return; // Detenemos la ejecución aquí
+                    }
+                    
+                    if(data && Array.isArray(data)) {
+                        // SOLO SI LA DESCARGA FUE EXITOSA: Limpiamos los sincronizados viejos y metemos los nuevos
+                        const pendingTx = this.state.transactions.filter(tx => tx.syncStatus !== 'synced');
+                        
+                        // Parsear y asegurar formatos correctos desde la hoja (limpieza de datos)
+                        const sheetsData = data.map(row => {
+                            let ts = parseInt(row.timestamp);
+                            if (isNaN(ts) || ts <= 0) {
+                                // Si Apps Script no pudo calcular el timestamp, intentamos aquí
+                                const dParts = (row.date || '').split('/');
+                                const tParts = (row.time || '').split(':');
+                                if(dParts.length >= 3) {
+                                    ts = new Date(dParts[2], dParts[1]-1, dParts[0], tParts[0]||0, tParts[1]||0).getTime();
+                                } else {
+                                    ts = Date.now();
+                                }
+                            }
+                            return {
+                                ...row,
+                                type: (row.type || '').toLowerCase().trim(),
+                                packages: parseInt(row.packages) || 0,
+                                timestamp: ts,
+                                cartId: (row.cartId || '').toString().trim()
+                            };
+                        }).reverse(); // Los más nuevos primero
+                        
+                        // Combinamos lo pendiente local con la base de datos de la nube
+                        this.state.transactions = [...pendingTx, ...sheetsData];
+                        
+                        // Ordenar todo por timestamp de más reciente a más antiguo para evitar desfases
+                        this.state.transactions.sort((a,b) => b.timestamp - a.timestamp);
+                        
+                        this.saveState();
+                        this.showToast('Dashboard sincronizado con la nube', 'success');
+                    } else if (data && data.status === 'error') {
+                        console.error("Error desde Apps Script:", data.message);
+                        this.showToast('Error en la hoja de cálculo.', 'error');
+                    }
+                } catch (error) {
+                    console.error("Error al obtener datos:", error);
+                    // Si ocurre el Failed to Fetch, explicamos exactamente cómo arreglar los permisos
+                    alert("❌ BLOQUEO DE GOOGLE DETECTADO ❌\n\nGoogle está bloqueando la descarga de datos. Esto ocurre por la configuración de permisos.\n\nPor favor, en Google Apps Script:\n1. Ve a Implementar > Administrar implementaciones\n2. Edita (lápiz) y selecciona 'Nueva versión'\n3. REVISA ESTO (Muy importante):\n   - Ejecutar como: TÚ (Tu correo)\n   - Quién tiene acceso: CUALQUIER PERSONA (NO selecciones 'Cualquier persona con cuenta de Google').");
+                    
+                    this.showToast('Error de red al descargar datos.', 'error');
+                }
+                
+                this.renderDashboard();
+            },
+
+            renderDashboard() {
+                // Fechas normalizadas para evitar problemas de formato (ej. 05/05/2026 vs 5/5/2026)
+                const now = new Date();
+                const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+                const endOfDay = startOfDay + 86400000;
+                
+                // 1. Filtrar transacciones del día actual comparando los Timestamp (mucho más preciso)
+                const todayTx = this.state.transactions.filter(tx => tx.timestamp >= startOfDay && tx.timestamp < endOfDay);
+                
+                const deliveriesTx = todayTx.filter(tx => tx.type === 'entrega');
+                const returnsTx = todayTx.filter(tx => tx.type === 'devolucion' || tx.type === 'devolución');
+                
+                const totalDeliveries = deliveriesTx.length;
+                const totalReturns = returnsTx.length;
+                
+                // Calcular Promedio de bultos
+                const totalPackages = deliveriesTx.reduce((sum, tx) => sum + (parseInt(tx.packages) || 0), 0);
+                const avgPackages = totalDeliveries > 0 ? Math.round(totalPackages / totalDeliveries) : 0;
+
+                // 2. Determinar Carritos Activos (Lógica: Agrupar por cartId, la última acción manda)
+                const cartStatus = {}; // { cartId: { status: 'activo'|'devuelto', lastTx: {} } }
+                
+                // Recorremos de la más antigua a la más nueva para sobreescribir con la última acción
+                [...this.state.transactions].reverse().forEach(tx => {
+                    cartStatus[tx.cartId] = {
+                        status: tx.type === 'entrega' ? 'activo' : 'devuelto',
+                        data: tx
+                    };
+                });
+
+                const activeCarts = Object.values(cartStatus).filter(c => c.status === 'activo');
+
+                // 3. Pintar Tarjetas KPI
+                document.getElementById('kpi-deliveries').innerText = totalDeliveries;
+                document.getElementById('kpi-returns').innerText = totalReturns;
+                document.getElementById('kpi-active').innerText = activeCarts.length;
+                document.getElementById('kpi-avg').innerText = avgPackages;
+
+                // 4. Renderizar Gráfica de Paqueteras (Solo Entregas del día)
+                const companyCounts = {};
+                deliveriesTx.forEach(tx => {
+                    companyCounts[tx.company] = (companyCounts[tx.company] || 0) + 1;
+                });
+
+                const ctx = document.getElementById('paqueteraChart').getContext('2d');
+                if (this.state.chartInstance) {
+                    this.state.chartInstance.destroy(); // Limpiar previa para evitar bug de canvas
+                }
+                
+                this.state.chartInstance = new Chart(ctx, {
+                    type: 'bar',
+                    data: {
+                        labels: Object.keys(companyCounts),
+                        datasets: [{
+                            label: 'Entregas Hoy',
+                            data: Object.values(companyCounts),
+                            backgroundColor: ['#2563eb', '#16a34a', '#ea580c', '#9333ea', '#64748b'],
+                            borderRadius: 4
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        plugins: { legend: { display: false } },
+                        scales: { y: { beginAtZero: true, ticks: { stepSize: 1 } } }
+                    }
+                });
+
+                // 5. Renderizar Tabla de Recientes (Últimas 10 globales)
+                const tbodyRecent = document.getElementById('table-recent');
+                tbodyRecent.innerHTML = '';
+                this.state.transactions.slice(0, 10).forEach(tx => {
+                    const typeBadge = tx.type === 'entrega' 
+                        ? '<span class="bg-green-100 text-green-800 px-2 py-1 rounded text-xs font-bold border border-green-200">ENTREGA</span>' 
+                        : '<span class="bg-orange-100 text-orange-800 px-2 py-1 rounded text-xs font-bold border border-orange-200">DEVOLUCIÓN</span>';
+                    
+                    tbodyRecent.innerHTML += `
+                        <tr class="border-b last:border-0 hover:bg-slate-50">
+                            <td class="p-2">${typeBadge}</td>
+                            <td class="p-2 font-mono font-bold">${tx.cartId}</td>
+                            <td class="p-2">${tx.company}</td>
+                            <td class="p-2 text-gray-500">${tx.time.substring(0,5)}</td>
+                        </tr>
+                    `;
+                });
+
+                // 6. Alertas de carritos (> 24h)
+                this.renderAlerts(activeCarts);
+            },
+
+            renderAlerts(precomputedActiveCarts = null) {
+                // Si se llama desde el filtro select, recalcular carritos activos
+                let activeList = precomputedActiveCarts;
+                if (!activeList) {
+                    const cartStatus = {};
+                    [...this.state.transactions].reverse().forEach(tx => {
+                        cartStatus[tx.cartId] = { status: tx.type === 'entrega' ? 'activo' : 'devuelto', data: tx };
+                    });
+                    activeList = Object.values(cartStatus).filter(c => c.status === 'activo');
+                }
+
+                const filter = document.getElementById('filter-company').value;
+                const now = Date.now();
+                const tbodyAlerts = document.getElementById('table-alerts');
+                tbodyAlerts.innerHTML = '';
+                let alertsFound = false;
+
+                activeList.forEach(cart => {
+                    const tx = cart.data;
+                    // Aplicar Filtro de Paquetera
+                    if (filter !== 'ALL' && tx.company !== filter) return;
+
+                    const diffMs = now - tx.timestamp;
+                    const diffHours = diffMs / (1000 * 60 * 60);
+
+                    // PLUS: Alerta de riesgo visual (>24h) o para demo (>2h)
+                    // Para propósitos visuales mostraré los que llevan más de 24 horas.
+                    if (diffHours >= 24) {
+                        alertsFound = true;
+                        const days = Math.floor(diffHours / 24);
+                        const hs = Math.floor(diffHours % 24);
+                        const timeStr = `${days}d ${hs}h`;
+
+                        tbodyAlerts.innerHTML += `
+                            <tr class="border-b border-red-100 hover:bg-red-100 font-bold">
+                                <td class="p-2 font-mono"><i class="fa-solid fa-cart-flatbed text-red-600 mr-1"></i> ${tx.cartId}</td>
+                                <td class="p-2">${tx.company}</td>
+                                <td class="p-2 text-red-600">${timeStr}</td>
+                            </tr>
+                        `;
+                    }
+                });
+
+                if(!alertsFound) {
+                    tbodyAlerts.innerHTML = `<tr><td colspan="3" class="p-4 text-center text-green-700 font-bold bg-green-50"><i class="fa-solid fa-check mr-2"></i>No hay carritos en alerta (>24h) para este filtro.</td></tr>`;
+                }
+            },
+
+            // --- UTILIDADES ---
+            saveState() {
+                localStorage.setItem('cedis_app_state', JSON.stringify({
+                    currentUser: this.state.currentUser,
+                    transactions: this.state.transactions
+                }));
+            },
+
+            loadState() {
+                const saved = localStorage.getItem('cedis_app_state');
+                if (saved) {
+                    const parsed = JSON.parse(saved);
+                    this.state.currentUser = parsed.currentUser || null;
+                    this.state.transactions = parsed.transactions || [];
+                }
+            },
+
+            showToast(msg, type = 'info') {
+                const toast = document.getElementById('toast');
+                const icon = document.getElementById('toast-icon');
+                document.getElementById('toast-msg').innerText = msg;
+                
+                toast.classList.remove('bg-gray-800', 'bg-green-600', 'bg-red-600');
+                if (type === 'success') {
+                    toast.classList.add('bg-green-600');
+                    icon.className = 'fa-solid fa-circle-check';
+                } else if (type === 'error') {
+                    toast.classList.add('bg-red-600');
+                    icon.className = 'fa-solid fa-circle-exclamation';
+                } else {
+                    toast.classList.add('bg-gray-800');
+                    icon.className = 'fa-solid fa-circle-info';
+                }
+
+                toast.classList.remove('opacity-0');
+                toast.classList.add('opacity-100');
+
+                setTimeout(() => {
+                    toast.classList.remove('opacity-100');
+                    toast.classList.add('opacity-0');
+                }, 3000);
+            }
+            
+            // ELIMINADA LA FUNCIÓN generateMockData() PARA EVITAR DATOS FALSOS
+        };
+
+        // Arrancar la App cuando cargue el DOM
+        document.addEventListener('DOMContentLoaded', () => {
+            app.init();
+        });
+    </script>
+</body>
+</html>
